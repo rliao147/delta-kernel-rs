@@ -189,14 +189,16 @@ impl Default for InMemoryUpdateTableClient {
 impl LoadTableClient for InMemoryUpdateTableClient {
     async fn load_table(
         &self,
-        target: &TableIdentifier,
-        _expected_table_uuid: &str,
+        catalog: &str,
+        schema: &str,
+        table: &str,
     ) -> Result<LoadTableResponse> {
+        let target = TableIdentifier::new(catalog, schema, table);
         let table_id = self
             .table_ids_by_name
             .read()
             .unwrap()
-            .get(target)
+            .get(&target)
             .cloned()
             .ok_or_else(|| Error::TableNotFound(target.to_string()))?;
         self.load_table_response(&table_id, "memory:///")
@@ -343,7 +345,11 @@ mod tests {
         );
         client.register_table_name(target(), TABLE_ID).unwrap();
 
-        let history = client.load_table(&target(), TABLE_ID).await.unwrap();
+        let target = target();
+        let history = client
+            .load_table(&target.catalog, &target.schema, &target.table)
+            .await
+            .unwrap();
 
         assert_eq!(history.metadata.table_uuid, TABLE_ID);
         assert_eq!(history.latest_table_version, Some(latest_version));
@@ -351,18 +357,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unregistered_name_does_not_resolve_by_expected_uuid() {
-        // GIVEN: the expected UUID exists, but the requested name is not registered.
+    async fn unregistered_name_returns_table_not_found() {
+        // GIVEN: a table exists, but the requested name is not registered.
         let client = InMemoryUpdateTableClient::new();
         client.create_table(TABLE_ID).unwrap();
+        let target = target();
 
-        // WHEN: the caller tries loading the name with that UUID as its expectation.
-        let result = client.load_table(&target(), TABLE_ID).await;
+        // WHEN: the caller tries loading the unregistered name.
+        let result = client
+            .load_table(&target.catalog, &target.schema, &target.table)
+            .await;
 
-        // THEN: the UUID cannot select a table in place of the requested name.
+        // THEN: the existing table cannot be selected through a different name.
         assert!(matches!(
             result,
-            Err(Error::TableNotFound(name)) if name == target().to_string()
+            Err(Error::TableNotFound(name)) if name == target.to_string()
         ));
     }
 
@@ -372,10 +381,14 @@ mod tests {
         let client = InMemoryUpdateTableClient::new();
         client.create_table(TABLE_ID).unwrap();
         client.register_table_name(target(), TABLE_ID).unwrap();
-        let original = client.load_table(&target(), TABLE_ID).await.unwrap();
+        let target = target();
+        let original = client
+            .load_table(&target.catalog, &target.schema, &target.table)
+            .await
+            .unwrap();
         assert_eq!(original.metadata.table_uuid, TABLE_ID);
 
-        // WHEN: a replacement table takes the same name and the caller keeps its old UUID.
+        // WHEN: a replacement table takes the same name.
         let replacement_id = "replacement-table-id";
         let replacement_commits = vec![make_commit(7)];
         client.insert_table(
@@ -386,9 +399,12 @@ mod tests {
             },
         );
         client
-            .register_table_name(target(), replacement_id)
+            .register_table_name(target.clone(), replacement_id)
             .unwrap();
-        let replacement = client.load_table(&target(), TABLE_ID).await.unwrap();
+        let replacement = client
+            .load_table(&target.catalog, &target.schema, &target.table)
+            .await
+            .unwrap();
 
         // THEN: the response identifies the replacement and contains only its history.
         assert_eq!(replacement.metadata.table_uuid, replacement_id);

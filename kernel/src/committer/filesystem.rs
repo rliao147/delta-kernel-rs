@@ -105,13 +105,13 @@ impl Committer for FileSystemCommitter {
         table_root: &url::Url,
         conflict_version: crate::Version,
     ) -> crate::Result<crate::WinningCommits> {
-        Ok(super::util::list_published_commits_and_merge_ratified_tail(
+        super::util::list_published_commits_and_merge_ratified_tail(
             engine,
             table_root,
             conflict_version,
             vec![],
             None,
-        )?)
+        )
     }
 
     fn is_catalog_committer(&self) -> bool {
@@ -191,6 +191,30 @@ mod tests {
                 )
             }
         }
+    }
+
+    #[tokio::test]
+    async fn winning_commits_dispatch_returns_requested_published_range() {
+        let storage = Arc::new(InMemory::new());
+        let root = Url::parse("memory:///table/").unwrap();
+        for version in 0..=3 {
+            let path = Path::from(format!("table/_delta_log/{version:020}.json"));
+            storage.put(&path, "not JSON".into()).await.unwrap();
+        }
+        let engine = SyncEngine::new_with_store(storage);
+        let winners = FileSystemCommitter::new()
+            .get_winning_commits(&engine, &root, 2)
+            .unwrap();
+        assert_eq!(winners.start_version(), 2);
+        assert_eq!(winners.end_version(), 3);
+        assert_eq!(
+            winners
+                .commits()
+                .iter()
+                .map(|entry| entry.version())
+                .collect::<Vec<_>>(),
+            vec![2, 3],
+        );
     }
 
     #[tokio::test]

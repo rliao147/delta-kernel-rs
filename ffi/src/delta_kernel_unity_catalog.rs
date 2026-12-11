@@ -66,7 +66,7 @@ unsafe impl Send for FfiUCCommitClient {}
 unsafe impl Sync for FfiUCCommitClient {}
 
 impl LoadTableClient for FfiUCCommitClient {
-    async fn load_table(&self, _: &TableIdentifier, _: &str) -> ApiResult<LoadTableResponse> {
+    async fn load_table(&self, _: &str, _: &str, _: &str) -> ApiResult<LoadTableResponse> {
         Err(unity_catalog_delta_client_api::Error::UnsupportedOperation(
             "The C callback does not support table loading".into(),
         ))

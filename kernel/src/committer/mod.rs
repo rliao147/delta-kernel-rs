@@ -39,7 +39,6 @@ pub use declarative::write_commit_json_declarative;
 pub use filesystem::FileSystemCommitter;
 pub use publish_types::{CatalogCommit, PublishMetadata};
 use url::Url;
-pub use util::list_published_commits_and_merge_ratified_tail;
 #[cfg(feature = "internal-api")]
 pub use util::{list_published_commits, merge_published_commits_and_ratified_tail};
 

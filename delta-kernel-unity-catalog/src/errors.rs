@@ -2,6 +2,11 @@
 //! logic concise.
 
 use delta_kernel::KernelError as DeltaError;
+use unity_catalog_delta_client_api::Error as ClientError;
+
+#[derive(Debug, thiserror::Error)]
+#[error("UC commit-history read failed: {0}")]
+pub(crate) struct CommitHistoryReadError(#[source] pub(crate) ClientError);
 
 pub(crate) fn missing_feature(feature: &str) -> DeltaError {
     DeltaError::generic(format!(

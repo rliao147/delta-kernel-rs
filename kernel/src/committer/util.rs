@@ -20,9 +20,9 @@ pub fn list_published_commits(
     table_root: &Url,
     start_version: Version,
     end_version: Option<Version>,
-) -> KernelResult<Vec<WinningCommit>> {
+) -> crate::Result<Vec<WinningCommit>> {
     let log_root = LogRoot::new(table_root.clone())?;
-    LogSegmentFiles::list_commits(
+    Ok(LogSegmentFiles::list_commits(
         storage,
         log_root.log_root(),
         vec![],
@@ -32,7 +32,7 @@ pub fn list_published_commits(
     .ascending_commit_files
     .into_iter()
     .map(|path| Ok(WinningCommit::new(LogPath::try_new(path.location)?)))
-    .collect()
+    .collect::<KernelResult<_>>()?)
 }
 
 /// Merges ascending published observations with a ratified catalog tail without performing I/O.
@@ -52,7 +52,7 @@ pub fn merge_published_commits_and_ratified_tail(
     published_commits: &[WinningCommit],
     ratified_commit_tail: &[LogPath],
     max_catalog_version: Version,
-) -> KernelResult<WinningCommits> {
+) -> crate::Result<WinningCommits> {
     let log_root = LogRoot::new(table_root.clone())?;
     let ratified_commit_tail: Vec<ParsedLogPath> = ratified_commit_tail
         .iter()
@@ -82,12 +82,12 @@ pub fn merge_published_commits_and_ratified_tail(
         Some(max_catalog_version),
     )?
     .ascending_commit_files;
-    build_log_tail(
+    Ok(build_log_tail(
         table_root,
         start_version,
         Some(max_catalog_version),
         commit_files,
-    )
+    )?)
 }
 
 /// Lists published commits and merges the supplied ratified catalog commits.
@@ -109,13 +109,13 @@ pub fn merge_published_commits_and_ratified_tail(
 /// [`super::Committer::get_winning_commits`].
 /// Missing individual commits are errors; checkpoints and compacted logs cannot fill gaps.
 /// This function does not read commit JSON.
-pub fn list_published_commits_and_merge_ratified_tail(
+pub(crate) fn list_published_commits_and_merge_ratified_tail(
     engine: &dyn Engine,
     table_root: &Url,
     start_version: Version,
     ratified_commit_tail: Vec<LogPath>,
     max_catalog_version: Option<Version>,
-) -> KernelResult<WinningCommits> {
+) -> crate::Result<WinningCommits> {
     let log_root = LogRoot::new(table_root.clone())?;
     let ratified_commit_tail: Vec<ParsedLogPath> =
         ratified_commit_tail.into_iter().map(Into::into).collect();
@@ -145,7 +145,12 @@ pub fn list_published_commits_and_merge_ratified_tail(
         )?
         .ascending_commit_files
     };
-    build_log_tail(table_root, start_version, max_catalog_version, commit_files)
+    Ok(build_log_tail(
+        table_root,
+        start_version,
+        max_catalog_version,
+        commit_files,
+    )?)
 }
 
 fn build_log_tail(
@@ -196,8 +201,8 @@ mod tests {
 
     use super::*;
     use crate::FileMeta;
+    use crate::engine::CountingEngine;
     use crate::engine::sync::SyncEngine;
-    use crate::engine::{DelegatingEngine, PanicEngine};
     use crate::schema::schema_ref;
 
     #[rstest]
@@ -224,8 +229,9 @@ mod tests {
             merge_published_commits_and_ratified_tail(&root, 11, &published, &[], 11).unwrap_err();
         // THEN: path validation rejects it before reporting missing coverage.
         assert!(matches!(
-            error.without_backtrace(),
-            KernelError::InvalidLogPath(_)
+            error,
+            crate::Error::Kernel(inner)
+                if matches!(inner.without_backtrace(), KernelError::InvalidLogPath(_))
         ));
     }
 
@@ -289,9 +295,9 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        let engine = PanicEngine;
+        let engine = CountingEngine::new_no_io(Arc::new(SyncEngine::in_memory()));
 
-        // WHEN: discovery uses the complete tail without requesting a storage handler.
+        // WHEN: discovery uses the complete tail without issuing filesystem I/O.
         let winners = list_published_commits_and_merge_ratified_tail(
             &engine,
             &root,
@@ -350,8 +356,7 @@ mod tests {
                 LogPath::from_commit_filename(root.clone(), *version, &filename, 42, 123).unwrap()
             })
             .collect();
-        let engine = DelegatingEngine::new(Arc::new(PanicEngine))
-            .with_storage_handler(SyncEngine::new().storage_handler());
+        let engine = CountingEngine::new_only_storage_io(Arc::new(SyncEngine::new()));
         // WHEN: discovery merges the published files and ratified tail.
         let winners = list_published_commits_and_merge_ratified_tail(
             &engine,
@@ -539,7 +544,7 @@ mod tests {
                 message,
             );
         }
-        let engine = PanicEngine;
+        let engine = CountingEngine::new_no_io(Arc::new(SyncEngine::in_memory()));
         let result = list_published_commits_and_merge_ratified_tail(
             &engine,
             &root,
@@ -569,23 +574,22 @@ mod tests {
         let tail =
             vec![LogPath::try_new(FileMeta::new(Url::parse(location).unwrap(), 0, 1)).unwrap()];
         assert!(matches!(
-            merge_published_commits_and_ratified_tail(&root, 1, &[], &tail, 1)
-                .unwrap_err()
-                .without_backtrace(),
-            KernelError::InvalidLogPath(_),
+            merge_published_commits_and_ratified_tail(&root, 1, &[], &tail, 1),
+            Err(crate::Error::Kernel(error))
+                if matches!(error.without_backtrace(), KernelError::InvalidLogPath(_)),
         ));
         let published = vec![WinningCommit::new(tail[0].clone())];
         assert!(matches!(
-            merge_published_commits_and_ratified_tail(&root, 1, &published, &[], 1)
-                .unwrap_err()
-                .without_backtrace(),
-            KernelError::InvalidLogPath(_),
+            merge_published_commits_and_ratified_tail(&root, 1, &published, &[], 1),
+            Err(crate::Error::Kernel(error))
+                if matches!(error.without_backtrace(), KernelError::InvalidLogPath(_)),
         ));
-        let engine = PanicEngine;
+        let engine = CountingEngine::new_no_io(Arc::new(SyncEngine::in_memory()));
         let result =
             list_published_commits_and_merge_ratified_tail(&engine, &root, 1, tail, Some(1));
         assert!(
-            matches!(result, Err(KernelError::InvalidLogPath(_))),
+            matches!(&result, Err(crate::Error::Kernel(error))
+                if matches!(error.without_backtrace(), KernelError::InvalidLogPath(_))),
             "{result:?}"
         );
     }
